@@ -737,6 +737,209 @@ html, body {
   padding: 0;
 }
 
+/* Google Sheets Sync */
+.sync-header-btn {
+  position: relative;
+}
+
+.sync-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1.5px solid var(--surface);
+  transition: background 0.2s ease;
+}
+
+.sync-dot.synced { background: #2E9B62; }
+.sync-dot.syncing { background: #D98A1F; }
+.sync-dot.pending { background: #D98A1F; }
+.sync-dot.error { background: var(--danger); }
+
+.spinning {
+  animation: spin 0.9s linear infinite;
+}
+
+.sync-status-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--surface-muted);
+  margin: 12px 0 14px;
+}
+
+.sync-status-indicator {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--ink-muted);
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+
+.sync-status-indicator.synced { background: #2E9B62; }
+.sync-status-indicator.syncing,
+.sync-status-indicator.pending { background: #D98A1F; }
+.sync-status-indicator.error { background: var(--danger); }
+
+.sync-status-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-status-copy strong {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.sync-status-copy span {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.sync-field {
+  margin-bottom: 12px;
+}
+
+.sync-field label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  margin-bottom: 5px;
+}
+
+.sync-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.88rem;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sync-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.password-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.password-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.compact-btn {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.sync-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 2px;
+  font-size: 0.86rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.sync-toggle-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sync-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sync-primary-btn {
+  flex: 1;
+  padding: 11px 16px;
+  text-align: center;
+}
+
+.sync-setup-details {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.sync-setup-details summary {
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  list-style-position: inside;
+  user-select: none;
+}
+
+.sync-steps {
+  margin: 10px 0 12px;
+  padding-left: 18px;
+  line-height: 1.55;
+}
+
+.sync-steps li { margin-bottom: 5px; }
+
+.sync-steps code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-muted);
+  font-size: 0.78rem;
+}
+
+.sync-helper-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.helper-btn {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.helper-btn:hover { background: var(--surface-muted); }
+
 @keyframes slideUp {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
@@ -746,3 +949,9 @@ html, body {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
 }
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+

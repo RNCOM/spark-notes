@@ -1,5 +1,6 @@
 (() => {
   const STORAGE_KEY = 'spark_quick_notes_v1';
+  const SYNC_KEY = 'spark_sync_config_v1';
   const THEME_KEY = 'spark_theme_v1';
 
   const DEFAULT_NOTES = [
@@ -9,7 +10,8 @@
       body: 'Check trains to Chiang Mai or Kanchanaburi for a quiet 2-day escape. Bring film camera and small sketchbook. #idea #travel',
       tags: ['idea', 'travel'],
       pinned: true,
-      updatedAt: Date.now() - 1000 * 60 * 18
+      updatedAt: 1735000000000,
+      deleted: false
     },
     {
       id: 'seed-2',
@@ -17,7 +19,8 @@
       body: 'Voice dictation shortcut, daily reminder nudge, and simple checklist toggle for #todo notes.',
       tags: ['todo', 'idea'],
       pinned: false,
-      updatedAt: Date.now() - 1000 * 60 * 95
+      updatedAt: 1734995000000,
+      deleted: false
     },
     {
       id: 'seed-3',
@@ -25,16 +28,25 @@
       body: 'Pick up cold brew beans and oat milk on the way home #buy',
       tags: ['buy'],
       pinned: false,
-      updatedAt: Date.now() - 1000 * 60 * 60 * 5
+      updatedAt: 1734990000000,
+      deleted: false
     }
   ];
 
   let notes = loadNotes();
+  let syncConfig = loadSyncConfig();
+  let syncState = syncConfig.url ? (navigator.onLine ? 'idle' : 'pending') : 'disconnected';
+  let lastSyncError = '';
+  let syncInFlight = false;
+  let syncTimer = null;
+  let lastSyncAttemptAt = 0;
+
   let activeFilter = 'all';
   let searchQuery = '';
   let selectedQuickTags = new Set();
   let editingId = null;
   let lastDeleted = null;
+  let lastClearedIds = null;
   let toastTimer = null;
   let deferredInstallPrompt = null;
 
@@ -64,18 +76,65 @@
   };
 
   // Persistence
+  function normalizeNote(raw) {
+    if (!raw || !raw.id) return null;
+    return {
+      id: String(raw.id),
+      title: String(raw.title || ''),
+      body: String(raw.body || ''),
+      tags: Array.isArray(raw.tags)
+        ? raw.tags.map((t) => String(t).replace(/^#/, '').trim().toLowerCase()).filter(Boolean)
+        : [],
+      pinned: !!raw.pinned,
+      updatedAt: Number(raw.updatedAt) || Date.now(),
+      deleted: !!raw.deleted
+    };
+  }
+
   function loadNotes() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.map(normalizeNote).filter(Boolean);
+        }
+      }
     } catch (e) {}
-    return DEFAULT_NOTES;
+    return DEFAULT_NOTES.map((n) => ({ ...n }));
   }
 
   function persistNotes() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
     } catch (e) {}
+  }
+
+  function loadSyncConfig() {
+    try {
+      const raw = localStorage.getItem(SYNC_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          url: String(parsed.url || '').trim(),
+          token: String(parsed.token || ''),
+          autoSync: parsed.autoSync !== false,
+          lastSyncedAt: Number(parsed.lastSyncedAt) || 0,
+          dirty: !!parsed.dirty
+        };
+      }
+    } catch (e) {}
+    return { url: '', token: '', autoSync: true, lastSyncedAt: 0, dirty: false };
+  }
+
+  function persistSyncConfig() {
+    try {
+      localStorage.setItem(SYNC_KEY, JSON.stringify(syncConfig));
+    } catch (e) {}
+  }
+
+  function activeNotes() {
+    return notes.filter((n) => !n.deleted);
   }
 
   // Helpers
@@ -87,6 +146,7 @@
   }
 
   function relativeTime(ts) {
+    if (!ts) return 'Never';
     const diff = Math.max(0, Date.now() - ts);
     const mins = Math.floor(diff / 60000);
     if (mins < 1) return 'Just now';
@@ -134,7 +194,7 @@
 
   function getAllTags() {
     const counts = {};
-    notes.forEach((n) => (n.tags || []).forEach((t) => {
+    activeNotes().forEach((n) => (n.tags || []).forEach((t) => {
       counts[t] = (counts[t] || 0) + 1;
     }));
     return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -142,12 +202,13 @@
 
   // Rendering
   function renderFilters() {
+    const visible = activeNotes();
     const bar = document.getElementById('filter-bar');
-    const pinnedCount = notes.filter((n) => n.pinned).length;
+    const pinnedCount = visible.filter((n) => n.pinned).length;
     const tags = getAllTags();
 
     const chips = [
-      { id: 'all', label: `All (${notes.length})` },
+      { id: 'all', label: `All (${visible.length})` },
       ...(pinnedCount > 0 ? [{ id: 'pinned', label: `Pinned (${pinnedCount})` }] : []),
       ...tags.map(([tag]) => ({ id: `tag:${tag}`, label: `#${tag}` }))
     ];
@@ -173,7 +234,7 @@
 
   function getFilteredNotes() {
     const q = searchQuery.trim().toLowerCase();
-    return notes
+    return activeNotes()
       .filter((n) => {
         if (activeFilter === 'pinned' && !n.pinned) return false;
         if (activeFilter.startsWith('tag:')) {
@@ -190,10 +251,11 @@
   }
 
   function renderNotes() {
+    const visible = activeNotes();
     const list = document.getElementById('notes-list');
     const empty = document.getElementById('empty-state');
     document.getElementById('stats-text').textContent =
-      `${notes.length} ${notes.length === 1 ? 'idea' : 'ideas'} saved`;
+      `${visible.length} ${visible.length === 1 ? 'idea' : 'ideas'} saved`;
 
     const filtered = getFilteredNotes();
     if (filtered.length === 0) {
@@ -255,12 +317,179 @@
     });
   }
 
+  function renderSyncStatus() {
+    const dot = document.getElementById('sync-dot');
+    const icon = document.getElementById('sync-icon');
+    const menuLabel = document.getElementById('menu-sync-status');
+    const boxDot = document.getElementById('sync-status-dot');
+    const boxTitle = document.getElementById('sync-status-title');
+    const boxDetail = document.getElementById('sync-status-detail');
+    const disconnectBtn = document.getElementById('btn-sync-disconnect');
+
+    const connected = !!syncConfig.url;
+    disconnectBtn.classList.toggle('hidden', !connected);
+
+    dot.className = 'sync-dot';
+    boxDot.className = 'sync-status-indicator';
+    icon.classList.remove('spinning');
+
+    if (!connected) {
+      menuLabel.textContent = 'Not connected';
+      boxTitle.textContent = 'Not connected';
+      boxDetail.textContent = 'Paste your Apps Script Web App URL and passcode to enable two-way sync.';
+      return;
+    }
+
+    if (syncState === 'syncing') {
+      dot.classList.add('syncing');
+      boxDot.classList.add('syncing');
+      icon.classList.add('spinning');
+      menuLabel.textContent = 'Syncing…';
+      boxTitle.textContent = 'Syncing with Google Sheets…';
+      boxDetail.textContent = 'Merging changes between your phone and spreadsheet.';
+    } else if (syncState === 'error') {
+      dot.classList.add('error');
+      boxDot.classList.add('error');
+      menuLabel.textContent = 'Sync error';
+      boxTitle.textContent = 'Sync failed';
+      boxDetail.textContent = lastSyncError || 'Check your URL, passcode, and internet connection.';
+    } else if (!navigator.onLine || syncConfig.dirty) {
+      dot.classList.add('pending');
+      boxDot.classList.add('pending');
+      menuLabel.textContent = !navigator.onLine ? 'Offline' : 'Pending sync';
+      boxTitle.textContent = !navigator.onLine ? 'Offline — changes queued' : 'Waiting to sync';
+      boxDetail.textContent = syncConfig.lastSyncedAt
+        ? `Last synced ${relativeTime(syncConfig.lastSyncedAt)}. Will sync automatically when online.`
+        : 'Changes are saved on your phone and queued to sync.';
+    } else {
+      dot.classList.add('synced');
+      boxDot.classList.add('synced');
+      menuLabel.textContent = 'Synced';
+      boxTitle.textContent = 'Connected & synced';
+      boxDetail.textContent = syncConfig.lastSyncedAt
+        ? `Last synced ${relativeTime(syncConfig.lastSyncedAt)}.`
+        : 'Ready for two-way sync.';
+    }
+  }
+
   function render() {
     renderFilters();
     renderNotes();
+    renderSyncStatus();
   }
 
-  // Actions
+  // Two-way Google Sheets Sync (LWW with tombstone deletions)
+  function markDirtyAndScheduleSync() {
+    if (!syncConfig.url) return;
+    syncConfig.dirty = true;
+    persistSyncConfig();
+    if (syncConfig.autoSync) {
+      syncState = navigator.onLine ? 'pending' : 'pending';
+      renderSyncStatus();
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        if (navigator.onLine) runSync({ silent: true });
+      }, 1100);
+    } else {
+      renderSyncStatus();
+    }
+  }
+
+  function mergeNotesFromServer(serverNotes) {
+    const map = new Map();
+    notes.forEach((n) => map.set(n.id, n));
+    let changed = false;
+
+    serverNotes.forEach((raw) => {
+      const incoming = normalizeNote(raw);
+      if (!incoming) return;
+      const local = map.get(incoming.id);
+      if (!local) {
+        map.set(incoming.id, incoming);
+        changed = true;
+      } else if (incoming.updatedAt > local.updatedAt) {
+        map.set(incoming.id, incoming);
+        changed = true;
+      } else if (incoming.updatedAt === local.updatedAt && incoming.deleted && !local.deleted) {
+        map.set(incoming.id, incoming);
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      notes = Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+      persistNotes();
+      renderFilters();
+      renderNotes();
+    }
+  }
+
+  async function runSync({ silent = false, testOnly = false } = {}) {
+    if (!syncConfig.url) {
+      if (!silent) openSyncModal();
+      return false;
+    }
+    if (!navigator.onLine) {
+      syncState = 'pending';
+      renderSyncStatus();
+      if (!silent) showToast('Offline — will sync when connected');
+      return false;
+    }
+    if (syncInFlight) return false;
+
+    syncInFlight = true;
+    lastSyncAttemptAt = Date.now();
+    syncState = 'syncing';
+    lastSyncError = '';
+    renderSyncStatus();
+
+    try {
+      const payload = testOnly
+        ? { action: 'ping', token: syncConfig.token }
+        : { action: 'sync', token: syncConfig.token, notes };
+
+      const res = await fetch(syncConfig.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        redirect: 'follow'
+      });
+
+      const text = await res.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        throw new Error('Unexpected response from Apps Script. Make sure "Who has access" is set to Anyone.');
+      }
+
+      if (!data.ok) {
+        throw new Error(data.error || 'Sync rejected by Google Apps Script');
+      }
+
+      if (!testOnly && Array.isArray(data.notes)) {
+        mergeNotesFromServer(data.notes);
+        syncConfig.dirty = false;
+        syncConfig.lastSyncedAt = Date.now();
+        persistSyncConfig();
+      }
+
+      syncState = 'synced';
+      renderSyncStatus();
+      if (!silent) showToast('Synced with Google Sheets');
+      return true;
+    } catch (err) {
+      syncState = 'error';
+      lastSyncError = err && err.message ? err.message : 'Network error';
+      renderSyncStatus();
+      if (!silent) showToast('Sync failed — check settings');
+      return false;
+    } finally {
+      syncInFlight = false;
+    }
+  }
+
+  // Note Actions
   function saveQuickNote() {
     const titleEl = document.getElementById('quick-title');
     const bodyEl = document.getElementById('quick-body');
@@ -278,7 +507,8 @@
       body,
       tags,
       pinned: false,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      deleted: false
     });
     persistNotes();
     titleEl.value = '';
@@ -289,6 +519,7 @@
     activeFilter = 'all';
     render();
     showToast('Idea saved');
+    markDirtyAndScheduleSync();
   }
 
   function syncQuickTagChips() {
@@ -298,16 +529,18 @@
   }
 
   function togglePin(id) {
-    const note = notes.find((n) => n.id === id);
+    const note = notes.find((n) => n.id === id && !n.deleted);
     if (!note) return;
     note.pinned = !note.pinned;
+    note.updatedAt = Date.now();
     persistNotes();
     render();
     showToast(note.pinned ? 'Pinned to top' : 'Unpinned');
+    markDirtyAndScheduleSync();
   }
 
   function openEditor(id) {
-    const note = notes.find((n) => n.id === id);
+    const note = notes.find((n) => n.id === id && !n.deleted);
     if (!note) return;
     editingId = id;
     document.getElementById('edit-title').value = note.title || '';
@@ -327,7 +560,7 @@
 
   function closeEditor(save = true) {
     if (save && editingId) {
-      const note = notes.find((n) => n.id === editingId);
+      const note = notes.find((n) => n.id === editingId && !n.deleted);
       if (note) {
         const newTitle = document.getElementById('edit-title').value.trim();
         const newBody = document.getElementById('edit-body').value.trim();
@@ -341,6 +574,7 @@
           persistNotes();
           render();
           showToast('Updated');
+          markDirtyAndScheduleSync();
         }
       }
     }
@@ -349,18 +583,23 @@
   }
 
   function deleteNote(id) {
-    const idx = notes.findIndex((n) => n.id === id);
-    if (idx === -1) return;
-    const [removed] = notes.splice(idx, 1);
-    lastDeleted = { note: removed, index: idx };
+    const note = notes.find((n) => n.id === id && !n.deleted);
+    if (!note) return;
+    note.deleted = true;
+    note.updatedAt = Date.now();
+    lastDeleted = note.id;
     persistNotes();
     render();
+    markDirtyAndScheduleSync();
     showToast('Idea deleted', 'Undo', () => {
-      if (!lastDeleted) return;
-      notes.splice(Math.min(lastDeleted.index, notes.length), 0, lastDeleted.note);
+      const target = notes.find((n) => n.id === lastDeleted);
+      if (!target) return;
+      target.deleted = false;
+      target.updatedAt = Date.now();
       lastDeleted = null;
       persistNotes();
       render();
+      markDirtyAndScheduleSync();
     });
   }
 
@@ -373,6 +612,92 @@
     a.click();
     URL.revokeObjectURL(url);
   }
+
+  // Sync Modal Controls
+  const syncModal = document.getElementById('sync-modal');
+  function openSyncModal() {
+    document.getElementById('sync-url').value = syncConfig.url;
+    document.getElementById('sync-token').value = syncConfig.token;
+    document.getElementById('sync-auto').checked = syncConfig.autoSync;
+    renderSyncStatus();
+    syncModal.classList.remove('hidden');
+  }
+
+  document.getElementById('btn-sync-header').onclick = () => {
+    if (!syncConfig.url) openSyncModal();
+    else runSync({ silent: false });
+  };
+  document.getElementById('btn-open-sync').onclick = () => {
+    menuModal.classList.add('hidden');
+    openSyncModal();
+  };
+  document.getElementById('sync-close').onclick = () => syncModal.classList.add('hidden');
+  syncModal.onclick = (e) => { if (e.target === syncModal) syncModal.classList.add('hidden'); };
+
+  document.getElementById('btn-toggle-token').onclick = () => {
+    const input = document.getElementById('sync-token');
+    const btn = document.getElementById('btn-toggle-token');
+    const hidden = input.type === 'password';
+    input.type = hidden ? 'text' : 'password';
+    btn.textContent = hidden ? 'Hide' : 'Show';
+  };
+
+  document.getElementById('btn-sync-save').onclick = async () => {
+    const url = document.getElementById('sync-url').value.trim();
+    const token = document.getElementById('sync-token').value.trim();
+    const autoSync = document.getElementById('sync-auto').checked;
+
+    if (!url || !/^https:\/\/script\.google\.com\/macros\//.test(url)) {
+      lastSyncError = 'Please enter a valid Google Apps Script Web App URL (https://script.google.com/macros/.../exec).';
+      syncState = 'error';
+      renderSyncStatus();
+      return;
+    }
+    if (!token) {
+      lastSyncError = 'Please enter the same passcode (SECRET_TOKEN) you set in Apps Script.';
+      syncState = 'error';
+      renderSyncStatus();
+      return;
+    }
+
+    syncConfig.url = url;
+    syncConfig.token = token;
+    syncConfig.autoSync = autoSync;
+    syncConfig.dirty = true;
+    persistSyncConfig();
+
+    const saveBtn = document.getElementById('btn-sync-save');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Syncing…';
+    const ok = await runSync({ silent: false });
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Save & Sync Now';
+    if (ok) {
+      setTimeout(() => syncModal.classList.add('hidden'), 600);
+    }
+  };
+
+  document.getElementById('btn-sync-disconnect').onclick = () => {
+    syncConfig = { url: '', token: '', autoSync: true, lastSyncedAt: 0, dirty: false };
+    syncState = 'disconnected';
+    lastSyncError = '';
+    persistSyncConfig();
+    document.getElementById('sync-url').value = '';
+    document.getElementById('sync-token').value = '';
+    renderSyncStatus();
+    showToast('Disconnected (local notes kept)');
+  };
+
+  document.getElementById('btn-copy-script').onclick = async () => {
+    try {
+      const res = await fetch('./google-apps-script/Code.gs');
+      const code = await res.text();
+      await navigator.clipboard.writeText(code);
+      showToast('Apps Script copied');
+    } catch (e) {
+      showToast('Tap "View on GitHub" to copy script');
+    }
+  };
 
   // Auto-grow composer textarea
   const quickBody = document.getElementById('quick-body');
@@ -466,7 +791,7 @@
   document.getElementById('edit-pin').onclick = () => {
     if (!editingId) return;
     togglePin(editingId);
-    const note = notes.find((n) => n.id === editingId);
+    const note = notes.find((n) => n.id === editingId && !n.deleted);
     if (note) syncEditPin(note.pinned);
   };
   document.getElementById('edit-copy').onclick = async () => {
@@ -490,7 +815,10 @@
   // Menu & backup actions
   const menuModal = document.getElementById('menu-modal');
   const guideModal = document.getElementById('guide-modal');
-  document.getElementById('btn-menu').onclick = () => menuModal.classList.remove('hidden');
+  document.getElementById('btn-menu').onclick = () => {
+    renderSyncStatus();
+    menuModal.classList.remove('hidden');
+  };
   document.getElementById('menu-close').onclick = () => menuModal.classList.add('hidden');
   menuModal.onclick = (e) => { if (e.target === menuModal) menuModal.classList.add('hidden'); };
 
@@ -502,7 +830,7 @@
   guideModal.onclick = (e) => { if (e.target === guideModal) guideModal.classList.add('hidden'); };
 
   document.getElementById('btn-export-md').onclick = () => {
-    const md = notes.map((n) => {
+    const md = activeNotes().map((n) => {
       const heading = n.title ? `## ${n.title}` : '## Idea';
       const tags = (n.tags || []).map((t) => `#${t}`).join(' ');
       return `${heading}\n${n.body}\n${tags ? '\n' + tags : ''}\n`;
@@ -513,7 +841,7 @@
   };
 
   document.getElementById('btn-export-json').onclick = () => {
-    downloadFile('spark-ideas-backup.json', JSON.stringify(notes, null, 2), 'application/json');
+    downloadFile('spark-ideas-backup.json', JSON.stringify(activeNotes(), null, 2), 'application/json');
     menuModal.classList.add('hidden');
     showToast('Backup downloaded');
   };
@@ -526,10 +854,28 @@
       try {
         const parsed = JSON.parse(String(reader.result));
         if (Array.isArray(parsed)) {
-          notes = parsed.filter((n) => n && (n.title || n.body));
+          const now = Date.now();
+          const map = new Map(notes.map((n) => [n.id, n]));
+          let importedCount = 0;
+          parsed.forEach((item) => {
+            if (!item || (!item.title && !item.body)) return;
+            const id = item.id || ('n_' + now + '_' + Math.random().toString(36).slice(2, 7));
+            map.set(id, {
+              id: String(id),
+              title: String(item.title || ''),
+              body: String(item.body || ''),
+              tags: extractTags(`${item.title || ''} ${item.body || ''}`, item.tags || []),
+              pinned: !!item.pinned,
+              updatedAt: now,
+              deleted: false
+            });
+            importedCount++;
+          });
+          notes = Array.from(map.values());
           persistNotes();
           render();
-          showToast(`Restored ${notes.length} ideas`);
+          markDirtyAndScheduleSync();
+          showToast(`Imported ${importedCount} ideas`);
         }
       } catch (err) {
         showToast('Invalid backup file');
@@ -541,16 +887,32 @@
   };
 
   document.getElementById('btn-clear-all').onclick = () => {
-    if (notes.length === 0) return;
-    const backup = [...notes];
-    notes = [];
+    const visible = activeNotes();
+    if (visible.length === 0) return;
+    const now = Date.now();
+    lastClearedIds = visible.map((n) => n.id);
+    visible.forEach((n) => {
+      n.deleted = true;
+      n.updatedAt = now;
+    });
     persistNotes();
     render();
     menuModal.classList.add('hidden');
+    markDirtyAndScheduleSync();
     showToast('Cleared all notes', 'Undo', () => {
-      notes = backup;
+      if (!lastClearedIds) return;
+      const undoTime = Date.now();
+      const set = new Set(lastClearedIds);
+      notes.forEach((n) => {
+        if (set.has(n.id)) {
+          n.deleted = false;
+          n.updatedAt = undoTime;
+        }
+      });
+      lastClearedIds = null;
       persistNotes();
       render();
+      markDirtyAndScheduleSync();
     });
   };
 
@@ -558,8 +920,26 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!document.getElementById('edit-modal').classList.contains('hidden')) closeEditor(true);
+      if (!syncModal.classList.contains('hidden')) syncModal.classList.add('hidden');
       if (!menuModal.classList.contains('hidden')) menuModal.classList.add('hidden');
       if (!guideModal.classList.contains('hidden')) guideModal.classList.add('hidden');
+    }
+  });
+
+  // Auto-sync on reconnect & foreground resume
+  window.addEventListener('online', () => {
+    if (syncConfig.url && syncConfig.autoSync) {
+      runSync({ silent: true });
+    } else {
+      renderSyncStatus();
+    }
+  });
+  window.addEventListener('offline', () => renderSyncStatus());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && syncConfig.url && syncConfig.autoSync) {
+      if (Date.now() - lastSyncAttemptAt > 15000) {
+        runSync({ silent: true });
+      }
     }
   });
 
@@ -588,4 +968,7 @@
   }
 
   render();
+  if (syncConfig.url && syncConfig.autoSync && navigator.onLine) {
+    runSync({ silent: true });
+  }
 })();

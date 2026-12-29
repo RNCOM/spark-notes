@@ -32,6 +32,15 @@
         <p id="stats-text" class="stats-text">0 ideas saved</p>
       </div>
       <div class="header-actions">
+        <button id="btn-sync-header" class="icon-btn sync-header-btn" type="button" aria-label="Google Sheets sync" title="Google Sheets sync">
+          <svg id="sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+          <span id="sync-dot" class="sync-dot" aria-hidden="true"></span>
+        </button>
         <button id="btn-search-toggle" class="icon-btn" type="button" aria-label="Search ideas" title="Search ideas">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
@@ -152,6 +161,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
+      <button id="btn-open-sync" class="menu-item" type="button">
+        <span>Google Sheets Sync</span>
+        <span id="menu-sync-status" class="menu-hint">Not connected</span>
+      </button>
       <button id="btn-export-md" class="menu-item" type="button">
         <span>Export as Markdown</span>
         <span class="menu-hint">.md</span>
@@ -172,6 +185,63 @@
       <button id="btn-clear-all" class="menu-item danger" type="button">
         <span>Clear all notes</span>
       </button>
+    </div>
+  </div>
+
+  <!-- Google Sheets Sync Settings Sheet -->
+  <div id="sync-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sync-heading">
+    <div class="modal-sheet">
+      <div class="modal-header menu-header">
+        <h2 id="sync-heading">Google Sheets Sync</h2>
+        <button id="sync-close" class="icon-btn flat" type="button" aria-label="Close sync settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div id="sync-status-box" class="sync-status-box">
+        <span id="sync-status-dot" class="sync-status-indicator"></span>
+        <div class="sync-status-copy">
+          <strong id="sync-status-title">Not connected</strong>
+          <span id="sync-status-detail">Paste your Apps Script Web App URL and passcode to enable two-way sync.</span>
+        </div>
+      </div>
+
+      <div class="sync-field">
+        <label for="sync-url">Web App URL</label>
+        <input id="sync-url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
+      </div>
+
+      <div class="sync-field">
+        <label for="sync-token">Passcode</label>
+        <div class="password-row">
+          <input id="sync-token" type="password" placeholder="Same SECRET_TOKEN from Apps Script" autocomplete="off" />
+          <button id="btn-toggle-token" type="button" class="text-btn compact-btn">Show</button>
+        </div>
+      </div>
+
+      <label class="sync-toggle-row">
+        <span>Auto-sync on changes &amp; app open</span>
+        <input id="sync-auto" type="checkbox" checked />
+      </label>
+
+      <div class="sync-actions">
+        <button id="btn-sync-disconnect" type="button" class="danger-btn hidden">Disconnect</button>
+        <button id="btn-sync-save" type="button" class="save-btn sync-primary-btn">Save &amp; Sync Now</button>
+      </div>
+
+      <details class="sync-setup-details">
+        <summary>Need the Google Apps Script code?</summary>
+        <ol class="sync-steps">
+          <li>Create a new Google Sheet, then open <strong>Extensions → Apps Script</strong>.</li>
+          <li>Replace the starter code with the Spark sync script and change <code>SECRET_TOKEN</code> to your own passcode.</li>
+          <li>Click <strong>Deploy → New deployment → Web app</strong> (Execute as: <strong>Me</strong>, Who has access: <strong>Anyone</strong>).</li>
+          <li>Authorize permissions, copy the <code>/exec</code> URL, and paste it above.</li>
+        </ol>
+        <div class="sync-helper-actions">
+          <button id="btn-copy-script" type="button" class="helper-btn">Copy Apps Script</button>
+          <a href="https://github.com/RNCOM/spark-notes/blob/main/google-apps-script/Code.gs" target="_blank" rel="noopener noreferrer" class="helper-btn link-btn">View on GitHub</a>
+        </div>
+      </details>
     </div>
   </div>
 

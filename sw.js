@@ -1,10 +1,11 @@
-const CACHE_NAME = 'spark-notes-v1';
+const CACHE_NAME = 'spark-notes-v2';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './manifest.json',
+  './google-apps-script/Code.gs',
   './icons/icon.svg',
   './icons/icon-180.png',
   './icons/icon-192.png',
