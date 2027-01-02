@@ -16,7 +16,11 @@
 
 const SHEET_NAME = 'SparkNotes';
 const SECRET_TOKEN = 'CHANGE_ME_TO_YOUR_PASSCODE';
-const HEADERS = ['id', 'title', 'body', 'tags', 'pinned', 'updatedAt', 'updatedReadable', 'deleted'];
+const HEADERS = [
+  'id', 'title', 'body', 'tags', 'pinned',
+  'updatedAt', 'updatedReadable', 'deleted',
+  'createdAt', 'createdReadable'
+];
 
 function doGet() {
   return jsonResponse({
@@ -74,6 +78,7 @@ function doPost(e) {
 /**
  * Simple trigger: automatically updates `updatedAt` when you edit a row
  * directly inside Google Sheets so manual sheet edits sync back to your phone.
+ * Also sets `createdAt` when adding a brand-new row.
  */
 function onEdit(e) {
   try {
@@ -86,7 +91,7 @@ function onEdit(e) {
 
     // Only react to data rows (row >= 2) and editable columns A..E or H
     if (startRow < 2) return;
-    if (col === 6 || col === 7) return;
+    if (col === 6 || col === 7 || col === 9 || col === 10) return;
 
     const now = Date.now();
     const readable = formatTimestamp(now);
@@ -101,6 +106,11 @@ function onEdit(e) {
       }
       sheet.getRange(r, 6).setValue(now);
       sheet.getRange(r, 7).setValue(readable);
+      const createdCell = sheet.getRange(r, 9);
+      if (!Number(createdCell.getValue())) {
+        createdCell.setValue(now);
+        sheet.getRange(r, 10).setValue(readable);
+      }
     }
   } catch (ignore) {}
 }
@@ -115,6 +125,10 @@ function getOrCreateSheet() {
     sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
     sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
+  } else if (sheet.getLastColumn() < HEADERS.length) {
+    // Non-destructively append new createdAt/createdReadable headers to older sheets
+    sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
   }
   return sheet;
 }
@@ -126,7 +140,8 @@ function mergeNotes(sheet, clientNotes) {
   const now = Date.now();
 
   if (lastRow > 1) {
-    const values = sheet.getRange(2, 1, lastRow - 1, HEADERS.length).getValues();
+    const colCount = Math.max(8, Math.min(HEADERS.length, sheet.getLastColumn()));
+    const values = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
     for (let i = 0; i < values.length; i++) {
       const row = values[i];
       let id = String(row[0] || '').trim();
@@ -136,6 +151,7 @@ function mergeNotes(sheet, clientNotes) {
       const pinned = toBool(row[4]);
       let updatedAt = Number(row[5]) || 0;
       const deleted = toBool(row[7]);
+      let createdAt = colCount >= 9 ? (Number(row[8]) || 0) : 0;
 
       if (!id && !title.trim() && !body.trim()) continue;
       if (!id) {
@@ -146,8 +162,14 @@ function mergeNotes(sheet, clientNotes) {
         updatedAt = now;
         sheetDirty = true;
       }
+      if (!createdAt) {
+        createdAt = updatedAt;
+        sheetDirty = true;
+      } else {
+        createdAt = Math.min(createdAt, updatedAt);
+      }
 
-      map.set(id, { id, title, body, tags, pinned, updatedAt, deleted });
+      map.set(id, { id, title, body, tags, pinned, createdAt, updatedAt, deleted });
     }
   }
 
@@ -158,12 +180,20 @@ function mergeNotes(sheet, clientNotes) {
     if (!existing) {
       map.set(incoming.id, incoming);
       sheetDirty = true;
-    } else if (incoming.updatedAt > existing.updatedAt) {
-      map.set(incoming.id, incoming);
-      sheetDirty = true;
-    } else if (incoming.updatedAt === existing.updatedAt && incoming.deleted && !existing.deleted) {
-      map.set(incoming.id, incoming);
-      sheetDirty = true;
+    } else {
+      const earliestCreated = Math.min(existing.createdAt || incoming.createdAt, incoming.createdAt);
+      if (incoming.updatedAt > existing.updatedAt) {
+        incoming.createdAt = earliestCreated;
+        map.set(incoming.id, incoming);
+        sheetDirty = true;
+      } else if (incoming.updatedAt === existing.updatedAt && incoming.deleted && !existing.deleted) {
+        incoming.createdAt = earliestCreated;
+        map.set(incoming.id, incoming);
+        sheetDirty = true;
+      } else if (earliestCreated < existing.createdAt) {
+        existing.createdAt = earliestCreated;
+        sheetDirty = true;
+      }
     }
   }
 
@@ -178,10 +208,13 @@ function mergeNotes(sheet, clientNotes) {
       !!n.pinned,
       n.updatedAt,
       formatTimestamp(n.updatedAt),
-      !!n.deleted
+      !!n.deleted,
+      n.createdAt,
+      formatTimestamp(n.createdAt)
     ]);
+    const clearCols = Math.max(HEADERS.length, sheet.getLastColumn());
     if (lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, HEADERS.length).clearContent();
+      sheet.getRange(2, 1, lastRow - 1, clearCols).clearContent();
     }
     if (rows.length > 0) {
       sheet.getRange(2, 1, rows.length, HEADERS.length).setValues(rows);
@@ -195,13 +228,17 @@ function normalizeNote(raw, fallbackTime) {
   if (!raw || !raw.id) return null;
   const id = String(raw.id).trim();
   if (!id) return null;
+  const updatedAt = Number(raw.updatedAt) || fallbackTime;
+  const rawCreated = Number(raw.createdAt);
+  const createdAt = rawCreated > 0 ? Math.min(rawCreated, updatedAt) : updatedAt;
   return {
     id: id,
     title: String(raw.title || ''),
     body: String(raw.body || ''),
     tags: parseTags(raw.tags),
     pinned: !!raw.pinned,
-    updatedAt: Number(raw.updatedAt) || fallbackTime,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
     deleted: !!raw.deleted
   };
 }

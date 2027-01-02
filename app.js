@@ -78,6 +78,9 @@
   // Persistence
   function normalizeNote(raw) {
     if (!raw || !raw.id) return null;
+    const updatedAt = Number(raw.updatedAt) || Date.now();
+    const rawCreated = Number(raw.createdAt);
+    const createdAt = rawCreated > 0 ? Math.min(rawCreated, updatedAt) : updatedAt;
     return {
       id: String(raw.id),
       title: String(raw.title || ''),
@@ -86,7 +89,8 @@
         ? raw.tags.map((t) => String(t).replace(/^#/, '').trim().toLowerCase()).filter(Boolean)
         : [],
       pinned: !!raw.pinned,
-      updatedAt: Number(raw.updatedAt) || Date.now(),
+      createdAt,
+      updatedAt,
       deleted: !!raw.deleted
     };
   }
@@ -156,6 +160,26 @@
     const days = Math.floor(hrs / 24);
     if (days < 7) return `${days}d ago`;
     return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  function formatCreatedDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    return d.toLocaleDateString(undefined, sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function formatDateTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    return d.toLocaleString(undefined, sameYear
+      ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+      : { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   }
 
   function escapeHtml(str) {
@@ -275,6 +299,11 @@
       const tagsHtml = (n.tags || [])
         .map((t) => `<span class="note-tag">#${escapeHtml(t)}</span>`)
         .join('');
+      const created = n.createdAt || n.updatedAt;
+      const wasEdited = (n.updatedAt - created) > 60000;
+      const timeLabel = wasEdited
+        ? `Created ${formatCreatedDate(created)} · Edited ${relativeTime(n.updatedAt)}`
+        : `Created ${formatCreatedDate(created)}`;
       return `
         <article class="note-card" data-id="${escapeHtml(n.id)}" tabindex="0" role="button">
           <div class="note-top">
@@ -290,7 +319,7 @@
           </div>
           <div class="note-meta">
             <div class="note-tags">${tagsHtml}</div>
-            <span class="note-time">${relativeTime(n.updatedAt)}</span>
+            <span class="note-time" title="Created ${escapeHtml(formatDateTime(created))}">${escapeHtml(timeLabel)}</span>
           </div>
         </article>
       `;
@@ -407,12 +436,20 @@
       if (!local) {
         map.set(incoming.id, incoming);
         changed = true;
-      } else if (incoming.updatedAt > local.updatedAt) {
-        map.set(incoming.id, incoming);
-        changed = true;
-      } else if (incoming.updatedAt === local.updatedAt && incoming.deleted && !local.deleted) {
-        map.set(incoming.id, incoming);
-        changed = true;
+      } else {
+        const earliestCreated = Math.min(local.createdAt || incoming.createdAt, incoming.createdAt);
+        if (incoming.updatedAt > local.updatedAt) {
+          incoming.createdAt = earliestCreated;
+          map.set(incoming.id, incoming);
+          changed = true;
+        } else if (incoming.updatedAt === local.updatedAt && incoming.deleted && !local.deleted) {
+          incoming.createdAt = earliestCreated;
+          map.set(incoming.id, incoming);
+          changed = true;
+        } else if (earliestCreated < local.createdAt) {
+          local.createdAt = earliestCreated;
+          changed = true;
+        }
       }
     });
 
@@ -500,14 +537,16 @@
       return;
     }
 
+    const now = Date.now();
     const tags = extractTags(`${title} ${body}`, Array.from(selectedQuickTags));
     notes.unshift({
-      id: 'n_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      id: 'n_' + now + '_' + Math.random().toString(36).slice(2, 6),
       title,
       body,
       tags,
       pinned: false,
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
       deleted: false
     });
     persistNotes();
@@ -545,7 +584,11 @@
     editingId = id;
     document.getElementById('edit-title').value = note.title || '';
     document.getElementById('edit-body').value = note.body || '';
-    document.getElementById('edit-meta').textContent = relativeTime(note.updatedAt);
+    const created = note.createdAt || note.updatedAt;
+    const wasEdited = (note.updatedAt - created) > 60000;
+    document.getElementById('edit-meta').textContent = wasEdited
+      ? `Created ${formatDateTime(created)} · Edited ${relativeTime(note.updatedAt)}`
+      : `Created ${formatDateTime(created)}`;
     syncEditPin(note.pinned);
     document.getElementById('edit-modal').classList.remove('hidden');
     document.getElementById('edit-body').focus();
@@ -832,8 +875,12 @@
   document.getElementById('btn-export-md').onclick = () => {
     const md = activeNotes().map((n) => {
       const heading = n.title ? `## ${n.title}` : '## Idea';
+      const created = n.createdAt || n.updatedAt;
+      const meta = (n.updatedAt - created) > 60000
+        ? `*Created: ${formatDateTime(created)} · Updated: ${formatDateTime(n.updatedAt)}*`
+        : `*Created: ${formatDateTime(created)}*`;
       const tags = (n.tags || []).map((t) => `#${t}`).join(' ');
-      return `${heading}\n${n.body}\n${tags ? '\n' + tags : ''}\n`;
+      return `${heading}\n${meta}\n\n${n.body}\n${tags ? '\n' + tags : ''}\n`;
     }).join('\n---\n\n');
     downloadFile('spark-ideas.md', md || '# Spark Ideas\n', 'text/markdown');
     menuModal.classList.add('hidden');
@@ -860,12 +907,18 @@
           parsed.forEach((item) => {
             if (!item || (!item.title && !item.body)) return;
             const id = item.id || ('n_' + now + '_' + Math.random().toString(36).slice(2, 7));
-            map.set(id, {
+            const existing = map.get(String(id));
+            const importedCreated = Number(item.createdAt) || Number(item.updatedAt) || now;
+            const createdAt = existing
+              ? Math.min(existing.createdAt || importedCreated, importedCreated)
+              : importedCreated;
+            map.set(String(id), {
               id: String(id),
               title: String(item.title || ''),
               body: String(item.body || ''),
               tags: extractTags(`${item.title || ''} ${item.body || ''}`, item.tags || []),
               pinned: !!item.pinned,
+              createdAt,
               updatedAt: now,
               deleted: false
             });

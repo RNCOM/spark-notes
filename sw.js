@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spark-notes-v2';
+const CACHE_NAME = 'spark-notes-v3';
 const ASSETS = [
   './',
   './index.html',
